@@ -1,0 +1,17 @@
+{
+  "name": "nextrade-benchmarks",
+  "version": "1.0.0",
+  "description": "Benchmark suite for NexTrade – WS latency, concurrency, and order execution latency",
+  "scripts": {
+    "bench:latency":     "node ws-latency.js",
+    "bench:concurrency": "node ws-concurrency.js",
+    "bench:orders":      "node order-latency.js",
+    "bench:all":         "node ws-latency.js && node ws-concurrency.js && node order-latency.js"
+  },
+  "dependencies": {
+    "express":         "^4.18.2",
+    "socket.io":       "^4.6.1",
+    "socket.io-client":"^4.6.1",
+    "dotenv":          "^16.0.3"
+  }
+}

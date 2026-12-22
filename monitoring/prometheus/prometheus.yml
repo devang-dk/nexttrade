@@ -35,7 +35,7 @@ scrape_configs:
         replacement: "nextrade-server"
 
   # ── Node Exporter (host machine metrics) ─────────────────────────────
-  # Uncomment if you add node-exporter to docker-compose
+  # Uncomment if you add node-exporterx to docker-compose
   # - job_name: "node-exporter"
   #   static_configs:
   #     - targets: ["node-exporter:9100"]
