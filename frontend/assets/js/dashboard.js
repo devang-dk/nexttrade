@@ -6,6 +6,8 @@ let currentOrderSide = 'buy';
 let currentOrderType = 'market';
 let pendingOrder     = null;
 let refreshInterval  = null;
+let _statsUpdateInFlight = false;
+const _subscribedMarketSymbols = new Set();
 
 function getLastFillStorageKey() {
   const user = getCurrentUser() || {};
@@ -55,6 +57,29 @@ function mktCurrency() {
   return (typeof getActiveMarket === 'function') ? (getActiveMarket().currency || '$') : '$';
 }
 
+function getStockDisplayName(symbol) {
+  const stock = typeof getActiveMarketStocks === 'function'
+    ? getActiveMarketStocks().find(item => item.symbol.toUpperCase() === String(symbol).toUpperCase())
+    : null;
+  return stock?.name || symbol;
+}
+
+function subscribeLiveMarketSymbols(symbols) {
+  symbols.forEach(symbol => {
+    const normalized = String(symbol).toUpperCase();
+    if (_subscribedMarketSymbols.has(normalized)) return;
+    _subscribedMarketSymbols.add(normalized);
+
+    RealtimeMarketAPI.subscribe(normalized, update => {
+      updateWatchlistItemPrice(update.symbol, update.price, update.change);
+      updateTickerPrice(update.symbol, update.price, update.change);
+      if (update.symbol === currentSymbol && typeof _applyLiveQuote === 'function') {
+        _applyLiveQuote({ price: update.price, changePercent: update.change });
+      }
+    });
+  });
+}
+
 window.addEventListener('DOMContentLoaded', async () => {
   const user = initUserSession();
   if (!user) return;
@@ -62,11 +87,15 @@ window.addEventListener('DOMContentLoaded', async () => {
   loadLastFillPrice();
 
   const urlSymbol = new URLSearchParams(window.location.search).get('symbol');
-  if (urlSymbol) {
+  const marketStocks = getActiveMarketStocks();
+  const isActiveMarketSymbol = urlSymbol && marketStocks.some(stock =>
+    stock.symbol.toUpperCase() === urlSymbol.toUpperCase()
+  );
+  if (isActiveMarketSymbol) {
     currentSymbol = urlSymbol.toUpperCase();
   } else {
-    // Default to first stock of the currently active market (not always AAPL)
-    const marketStocks = getActiveMarketStocks();
+    // Ignore a stale URL symbol from another market and use this market's
+    // default instead (for example, never show RELIANCE.NS in the US view).
     if (marketStocks.length > 0) currentSymbol = marketStocks[0].symbol;
   }
   const orderSymbolEl = document.getElementById('orderSymbol');
@@ -95,12 +124,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   RealtimeMarketAPI.connect();
 
   const ALL_SIDEBAR_SYMS = getActiveMarketStocks().map(s => s.symbol);
-  ALL_SIDEBAR_SYMS.forEach(symbol => {
-    RealtimeMarketAPI.subscribe(symbol, (update) => {
-      updateWatchlistItemPrice(update.symbol, update.price, update.change);
-      updateTickerPrice(update.symbol, update.price, update.change);
-    });
-  });
+  subscribeLiveMarketSymbols(ALL_SIDEBAR_SYMS);
 
   MarketAPI.getAllStocks().forEach(stock => {
     if (!ALL_SIDEBAR_SYMS.includes(stock.symbol)) {
@@ -114,7 +138,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     updateStats();
     const user = getCurrentUser();
     if (user) updateBalanceDisplay(user.balance);
-  }, 5000);
+  }, 1000);
 
   // Listen for market switches — reset to first stock of new market, reload chart
   window.addEventListener('marketChanged', async () => {
@@ -130,6 +154,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
     buildTickerTape();
     buildWatchlist();
+    subscribeLiveMarketSymbols(stocks.map(stock => stock.symbol));
     showToast(`Switched to ${mkt.flag} ${mkt.label}`, 'success');
   });
 });
@@ -179,6 +204,7 @@ async function updateMarketStatus() {
 
     _marketNextMs = data.nextMs;
     renderMarketBadge(data);
+    buildTickerTape(data);
 
     if (_marketStatusTimer) clearInterval(_marketStatusTimer);
     _marketStatusTimer = setInterval(() => {
@@ -351,11 +377,48 @@ document.addEventListener('click', (e) => {
 });
 
 // ===== TICKER TAPE =====
-async function buildTickerTape() {
+async function buildTickerTape(status = null) {
   const container = document.getElementById('tickerInner');
   if (!container) return;
-  const mkt   = (typeof getActiveMarket === 'function') ? getActiveMarket() : { currency: '$', currencyCode: 'USD' };
-  const stocks = MarketAPI.getAllStocks();
+  const mkt = (typeof getActiveMarket === 'function')
+    ? getActiveMarket()
+    : { id: 'us', label: 'NYSE / NASDAQ', currency: '$', currencyCode: 'USD' };
+
+  // A direct call also covers the first render and a market switch while the
+  // topbar status request is still in flight.
+  if (!status || status.market !== mkt.id) {
+    try {
+      const response = await fetch(`/api/market/status?market=${mkt.id}`);
+      if (response.ok) status = await response.json();
+    } catch (_) {}
+  }
+
+  if (status && status.status !== 'open') {
+    container.style.animation = 'none';
+    container.style.width = '100%';
+    container.style.justifyContent = 'center';
+    container.innerHTML = `<div class="ticker-item" style="color:var(--text-muted);">
+      <span aria-hidden="true">🔴</span><span class="ticker-sym">${mkt.label || 'Market'}</span>
+      <span class="ticker-prc">Market closed</span>
+    </div>`;
+    return;
+  }
+
+  container.style.animation = '';
+  container.style.width = '';
+  container.style.justifyContent = '';
+  const symbols = (typeof getActiveMarketStocks === 'function'
+    ? getActiveMarketStocks()
+    : []).map(stock => stock.symbol);
+  const quoteMap = symbols.length ? await MarketAPI.getQuotes(symbols) : {};
+  const stocks = symbols.map(symbol => {
+    const quote = quoteMap[symbol] || {};
+    return {
+      symbol,
+      price: Number(quote.price ?? livePrices[symbol] ?? 0),
+      change: Number(quote.changePercent ?? quote.change ?? liveChanges[symbol] ?? 0),
+    };
+  });
   const items  = [...stocks, ...stocks];
   container.innerHTML = items.map(s => {
     const up = s.change >= 0;
@@ -400,14 +463,57 @@ function loadSymbolFromSidebar(symbol) {
   loadSymbol(symbol);
 }
 
-// ===== WATCHLIST =====
-const WATCHLIST_SYMS = ['AAPL', 'TSLA', 'NVDA', 'MSFT', 'GOOGL', 'AMZN', 'META', 'NFLX'];
+// ===== SAVED WATCHLIST =====
+function getCurrentWatchlistStock() {
+  const symbol = String(currentSymbol || '').toUpperCase();
+  const market = typeof getActiveMarket === 'function' ? getActiveMarket() : { id: 'us' };
+  const stock = typeof getActiveMarketStocks === 'function'
+    ? getActiveMarketStocks().find(item => item.symbol.toUpperCase() === symbol)
+    : null;
+  return { symbol, name: stock?.name || getStockDisplayName(symbol), marketId: market.id };
+}
 
-function buildWatchlist() {
+function refreshSaveWatchlistButton() {
+  const button = document.getElementById('saveWatchlistBtn');
+  if (!button || typeof SavedWatchlist === 'undefined') return;
+  const saved = SavedWatchlist.has(currentSymbol);
+  button.classList.toggle('saved', saved);
+  button.textContent = saved ? '★ Saved' : '☆ Save';
+  button.setAttribute('aria-pressed', String(saved));
+}
+
+function toggleCurrentWatchlist() {
+  if (typeof SavedWatchlist === 'undefined') return;
+  const saved = SavedWatchlist.toggle(getCurrentWatchlistStock());
+  refreshSaveWatchlistButton();
+  buildWatchlist();
+  showToast(saved ? 'Added to your watchlist' : 'Removed from your watchlist', 'success');
+}
+
+async function buildWatchlist() {
   const container = document.getElementById('watchlistContainer');
   if (!container) return;
   const mkt    = (typeof getActiveMarket === 'function') ? getActiveMarket() : { currency: '$', currencyCode: 'USD' };
-  const stocks = MarketAPI.getAllStocks().filter(s => WATCHLIST_SYMS.includes(s.symbol));
+  const savedStocks = typeof SavedWatchlist === 'undefined'
+    ? []
+    : SavedWatchlist.getAll().filter(stock => !stock.marketId || stock.marketId === mkt.id);
+
+  refreshSaveWatchlistButton();
+  if (savedStocks.length === 0) {
+    container.innerHTML = '<div class="text-center text-muted" style="padding:34px 16px; font-size:0.8rem;">Save a stock from the chart to build your watchlist.</div>';
+    return;
+  }
+
+  const quotes = await MarketAPI.getQuotes(savedStocks.map(stock => stock.symbol));
+  const stocks = savedStocks.map(stock => {
+    const quote = quotes[stock.symbol] || {};
+    return {
+      ...stock,
+      price: Number(quote.price ?? livePrices[stock.symbol] ?? 0),
+      change: Number(quote.changePercent ?? quote.change ?? liveChanges[stock.symbol] ?? 0),
+    };
+  });
+
   container.innerHTML = stocks.map(s => {
     const up     = s.change >= 0;
     const active = s.symbol === currentSymbol ? 'active' : '';
@@ -427,13 +533,24 @@ function buildWatchlist() {
           </div>
           <div class="watchlist-chg ${up ? 'price-up' : 'price-down'}" id="wl-chg-${s.symbol}">${up ? '▲' : '▼'} ${Math.abs(s.change).toFixed(2)}%</div>
         </div>
+        <button class="watchlist-remove" aria-label="Remove ${s.name} from watchlist" title="Remove from watchlist" onclick="event.stopPropagation(); toggleSavedWatchlistSymbol('${s.symbol}')">★</button>
       </div>
     `;
   }).join('');
 }
 
+function toggleSavedWatchlistSymbol(symbol) {
+  const stock = (typeof SavedWatchlist !== 'undefined' ? SavedWatchlist.getAll() : [])
+    .find(item => item.symbol.toUpperCase() === String(symbol).toUpperCase());
+  if (!stock || typeof SavedWatchlist === 'undefined') return;
+  SavedWatchlist.toggle(stock);
+  refreshSaveWatchlistButton();
+  buildWatchlist();
+}
+
 function updateWatchlistPrices() {
-  const stocks = MarketAPI.getAllStocks().filter(s => WATCHLIST_SYMS.includes(s.symbol));
+  const saved = typeof SavedWatchlist === 'undefined' ? [] : SavedWatchlist.getAll();
+  const stocks = MarketAPI.getAllStocks().filter(s => saved.some(item => item.symbol === s.symbol));
   stocks.forEach(s => {
     const priceEl = document.getElementById('wl-price-' + s.symbol);
     const chgEl   = document.getElementById('wl-chg-' + s.symbol);
@@ -518,6 +635,26 @@ function switchOrderTab(side) {
   updateOrderSummary();
 }
 
+function openTradeModal(side) {
+  switchOrderTab(side);
+  const modal = document.getElementById('tradeModal');
+  if (modal) modal.classList.add('open');
+}
+
+function closeTradeModal() {
+  document.getElementById('tradeModal')?.classList.remove('open');
+}
+
+function adjustOrderQuantity(change) {
+  const input = document.getElementById('orderQty');
+  if (!input) return;
+  const min = Number(input.min) || 1;
+  const max = Number(input.max) || 10000;
+  const quantity = Number(input.value) || min;
+  input.value = Math.min(max, Math.max(min, quantity + change));
+  updateOrderSummary();
+}
+
 // ===== ORDER TYPE =====
 function setOrderType(type) {
   currentOrderType = type;
@@ -526,6 +663,8 @@ function setOrderType(type) {
   
   const limitGroup = document.getElementById('limitPriceGroup');
   if (limitGroup) limitGroup.style.display = (type === 'limit' || type === 'stop') ? 'flex' : 'none';
+  const priceLabel = document.getElementById('limitPriceLabel');
+  if (priceLabel) priceLabel.textContent = type === 'stop' ? 'Stop Price' : 'Limit Price';
   updateOrderSummary();
 }
 
@@ -534,10 +673,18 @@ async function updateOrderSummary() {
   const symbol = (document.getElementById('orderSymbol')?.value || 'AAPL').toUpperCase();
   const qty    = parseInt(document.getElementById('orderQty')?.value || '1') || 1;
   const side   = currentOrderSide;
+  const displayName = getStockDisplayName(symbol);
+
+  const launcherName = document.getElementById('tradeSelectedStock');
+  const modalStock = document.getElementById('tradeModalStock');
+  const modalTitle = document.getElementById('tradeModalTitle');
+  if (launcherName) launcherName.textContent = displayName;
+  if (modalStock) modalStock.textContent = `${displayName} · ${symbol}`;
+  if (modalTitle) modalTitle.textContent = `${side === 'buy' ? 'Buy' : 'Sell'} ${displayName}`;
 
   try {
     const quote = await MarketAPI.getQuote(symbol);
-    const localPrice = (currentOrderType === 'limit' && document.getElementById('limitPrice')?.value)
+    const localPrice = ((currentOrderType === 'limit' || currentOrderType === 'stop') && document.getElementById('limitPrice')?.value)
                        ? parseFloat(document.getElementById('limitPrice').value)
                        : quote.price;
 
@@ -563,7 +710,10 @@ async function updateOrderSummary() {
     const localPriceStr = isUSD ? '' : ` <span style="color:var(--text-muted);font-size:0.75rem;">(${mkt.currency}${localPrice.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2})})</span>`;
     const localTotalStr = isUSD ? '' : ` <span style="color:var(--text-muted);font-size:0.75rem;">(${mkt.currency}${localTotal.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2})})</span>`;
 
-    if (limitLabel) limitLabel.textContent = `Limit Price (${isUSD ? '$' : mkt.currency})`;
+    if (limitLabel) {
+      const priceType = currentOrderType === 'stop' ? 'Stop Price' : 'Limit Price';
+      limitLabel.textContent = `${priceType} (${isUSD ? '$' : mkt.currency})`;
+    }
     if (summaryPrice)  {
       summaryPrice.innerHTML = usdPriceStr + localPriceStr;
       summaryPrice.dataset.usd   = usdPrice.toFixed(4);   // clean USD value for executeOrder
@@ -571,7 +721,10 @@ async function updateOrderSummary() {
     }
     if (summaryShares) summaryShares.textContent = qty;
     if (summaryTotal)  summaryTotal.innerHTML   = usdTotalStr + localTotalStr;
-    if (execBtn)       execBtn.textContent      = `${side.toUpperCase()} ${qty} ${symbol}`;
+    if (execBtn) {
+      execBtn.textContent = `${side.toUpperCase()} ${qty} ${displayName}`;
+      execBtn.title = symbol;
+    }
 
   } catch (_) {}
 }
@@ -616,6 +769,18 @@ async function executeOrder() {
   if (!qty || qty < 1) { showErr('Please enter a valid quantity'); return; }
 
   try {
+    // Give immediate feedback before opening the confirmation dialog. The
+    // server repeats this check so it cannot be bypassed from the browser.
+    const marketId = (typeof getActiveMarket === 'function' ? getActiveMarket().id : 'us');
+    const statusResponse = await fetch(`/api/market/status?market=${marketId}`);
+    if (statusResponse.ok) {
+      const marketStatus = await statusResponse.json();
+      if (marketStatus.status !== 'open') {
+        showErr(`Market is ${marketStatus.status}. Buy and sell are available during regular trading hours only.`);
+        return;
+      }
+    }
+
     // Use the currently displayed summary price to prevent mismatch caused by
     // fetching a new quote between preview and confirmation.
     let price = null;
@@ -678,6 +843,7 @@ async function executeOrder() {
       }
     }
 
+    const displayName = getStockDisplayName(symbol);
     pendingOrder = { symbol, qty, price: usdPrice, localPrice, currencyCode, side: currentOrderSide, type: currentOrderType };
 
     // Show confirm modal
@@ -698,7 +864,7 @@ async function executeOrder() {
       <div style="display:flex; flex-direction:column; gap:12px;">
         <div style="display:flex; justify-content:space-between; padding:12px; background:var(--bg-card); border-radius:var(--radius-md);">
           <span class="text-muted">Symbol</span>
-          <span class="font-mono font-bold text-lg">${symbol}</span>
+          <span class="font-bold text-lg">${displayName} <span class="text-muted" style="font-size:0.75rem;">(${symbol})</span></span>
         </div>
         <div style="display:flex; justify-content:space-between; padding:12px; background:var(--bg-card); border-radius:var(--radius-md);">
           <span class="text-muted">Action</span>
@@ -725,6 +891,7 @@ async function executeOrder() {
       </div>
     `;
 
+    closeTradeModal();
     modal.classList.add('open');
   } catch (err) {
     showErr(err.message);
@@ -777,66 +944,89 @@ function closeModal() {
 
 // ===== STATS UPDATE =====
 async function updateStats() {
-  const user = getCurrentUser();
-  if (!user) return;
+  if (_statsUpdateInFlight) return;
+  _statsUpdateInFlight = true;
 
-  const holdings = await PortfolioAPI.getHoldings();
-  let portfolioValue = user.balance;  // balance is always in USD
-  let todayPnl = 0;
+  try {
+    const user = getCurrentUser();
+    if (!user) return;
 
-  // Prime FX cache for all non-USD markets in portfolio
-  const mktsNeeded = new Set();
-  for (const h of holdings) {
-    const mkt = (typeof findMarketForSymbol === 'function') ? findMarketForSymbol(h.symbol) : null;
-    if (mkt && mkt.currencyCode !== 'USD') mktsNeeded.add(mkt);
-  }
-  for (const mkt of mktsNeeded) {
-    if (typeof _portfolioEnsureFxRate === 'function') await _portfolioEnsureFxRate(mkt.currencyCode);
-    else await _dashEnsureFxRate(mkt.currencyCode);
-  }
+    const holdings = await PortfolioAPI.getHoldings();
+    let portfolioValue = user.balance;  // balance is always in USD
+    let todayPnl = 0;
 
-  for (const h of holdings) {
-    const quote = await MarketAPI.getQuote(h.symbol);
-    const mkt   = (typeof findMarketForSymbol === 'function') ? findMarketForSymbol(h.symbol) : null;
+    // Prime FX cache for all non-USD markets in portfolio
+    const mktsNeeded = new Set();
+    for (const h of holdings) {
+      const mkt = (typeof findMarketForSymbol === 'function') ? findMarketForSymbol(h.symbol) : null;
+      if (mkt && mkt.currencyCode !== 'USD') mktsNeeded.add(mkt);
+    }
+    for (const mkt of mktsNeeded) {
+      if (typeof _portfolioEnsureFxRate === 'function') await _portfolioEnsureFxRate(mkt.currencyCode);
+      else await _dashEnsureFxRate(mkt.currencyCode);
+    }
 
-    // Convert to USD — raw quote.price may be in INR, GBP, etc.
-    const priceUSD   = _dashToUSD(quote.price, mkt);
-    const currentVal = priceUSD * h.shares;         // USD ✓
-    portfolioValue  += currentVal;
-    todayPnl += (priceUSD - h.avgPrice) * h.shares * 0.01; // approx daily move in USD
-  }
+    for (const h of holdings) {
+      const quote = await MarketAPI.getQuote(h.symbol);
+      const mkt   = (typeof findMarketForSymbol === 'function') ? findMarketForSymbol(h.symbol) : null;
 
-  let totalOrders = OrderAPI.getOrders().length;
-  if (!DEMO_MODE) {
-    try {
-      totalOrders = (await OrderAPI.getOrdersRemote()).length;
-    } catch (_) {}
-  }
-  const pnlPct   = ((portfolioValue - 10000) / 10000 * 100);
-  const todayPct = ((todayPnl / portfolioValue) * 100);
+      // Convert to USD — raw quote.price may be in INR, GBP, etc.
+      const priceUSD   = _dashToUSD(quote.price, mkt);
+      const currentVal = priceUSD * h.shares;         // USD ✓
+      portfolioValue  += currentVal;
+      // Reconstruct the previous-close value from the quote's daily percentage.
+      // This makes today's P&L a real day move, rather than a fraction of the
+      // position's all-time gain/loss.
+      const dailyPct = Number(quote.changePercent ?? 0);
+      const previousPriceUSD = Number.isFinite(dailyPct) && dailyPct > -100
+        ? priceUSD / (1 + dailyPct / 100)
+        : priceUSD;
+      todayPnl += (priceUSD - previousPriceUSD) * h.shares;
+    }
 
-  // Always display in USD — consistent with portfolio page
-  setElText('statPortfolioValue', '$' + portfolioValue.toFixed(2));
-  setElText('statOrders', totalOrders);
+    let totalOrders = OrderAPI.getOrders().length;
+    if (!DEMO_MODE) {
+      try {
+        totalOrders = (await OrderAPI.getOrdersRemote()).length;
+      } catch (_) {}
+    }
+    const pnlPct   = ((portfolioValue - 10000) / 10000 * 100);
+    const todayPct = portfolioValue - todayPnl > 0
+      ? (todayPnl / (portfolioValue - todayPnl) * 100)
+      : 0;
+    // A small holding can move the whole $10,000 account by less than 0.01%.
+    // Keep three decimals in that case so a real loss/gain never looks like 0.
+    const formatPercent = value => Math.abs(value) > 0 && Math.abs(value) < 0.01
+      ? Math.abs(value).toFixed(3)
+      : Math.abs(value).toFixed(2);
 
-  const pnlEl    = document.getElementById('statPnl');
-  const pnlPctEl = document.getElementById('statPortfolioChange');
-  const todayEl  = document.getElementById('statPnlPct');
+    // Always display in USD — consistent with portfolio page
+    setElText('statPortfolioValue', '$' + portfolioValue.toFixed(2));
+    setElText('statOrders', totalOrders);
 
-  if (pnlEl) {
-    const netPnl = portfolioValue - 10000;
-    pnlEl.textContent = (netPnl >= 0 ? '+$' : '-$') + Math.abs(netPnl).toFixed(2);
-    pnlEl.className   = `stat-value ${netPnl >= 0 ? 'text-green' : 'text-red'}`;
-  }
+    const pnlEl    = document.getElementById('statPnl');
+    const pnlPctEl = document.getElementById('statPortfolioChange');
+    const todayEl  = document.getElementById('statPnlPct');
 
-  if (pnlPctEl) {
-    pnlPctEl.textContent = (pnlPct >= 0 ? '▲ +' : '▼ ') + Math.abs(pnlPct).toFixed(2) + '%';
-    pnlPctEl.className   = `change-pill ${pnlPct >= 0 ? 'up' : 'down'}`;
-  }
+    if (pnlEl) {
+      const netPnl = portfolioValue - 10000;
+      pnlEl.textContent = (netPnl >= 0 ? '+$' : '-$') + Math.abs(netPnl).toFixed(2);
+      pnlEl.className   = `stat-value ${netPnl >= 0 ? 'text-green' : 'text-red'}`;
+    }
 
-  if (todayEl) {
-    todayEl.textContent = (todayPct >= 0 ? '+' : '') + todayPct.toFixed(3) + '%';
-    todayEl.className   = `change-pill ${todayPct >= 0 ? 'up' : 'down'}`;
+    if (pnlPctEl) {
+      pnlPctEl.textContent = (pnlPct >= 0 ? '▲ +' : '▼ ') + formatPercent(pnlPct) + '%';
+      pnlPctEl.className   = `change-pill ${pnlPct >= 0 ? 'up' : 'down'}`;
+    }
+
+    if (todayEl) {
+      todayEl.textContent = (todayPct >= 0 ? '+' : '-') + formatPercent(todayPct) + '%';
+      todayEl.className   = `change-pill ${todayPct >= 0 ? 'up' : 'down'}`;
+    }
+  } catch (error) {
+    console.warn('[Dashboard] Live statistics update failed:', error.message);
+  } finally {
+    _statsUpdateInFlight = false;
   }
 }
 

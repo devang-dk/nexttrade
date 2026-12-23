@@ -57,11 +57,109 @@ function writeScopedArray(baseKey, value) {
   localStorage.setItem(scopedKey(baseKey), JSON.stringify(value));
 }
 
+// Saved stocks intentionally live outside the login session. They are scoped
+// to the account ID, so logout clears credentials but not the user's watchlist.
+const SavedWatchlist = {
+  getAll() {
+    return readScopedArray('savedWatchlist').filter(item => item?.symbol);
+  },
+
+  has(symbol) {
+    const normalized = String(symbol || '').toUpperCase();
+    return this.getAll().some(item => item.symbol.toUpperCase() === normalized);
+  },
+
+  toggle(stock) {
+    const normalized = String(stock?.symbol || '').toUpperCase();
+    if (!normalized) return false;
+
+    const saved = this.getAll();
+    const existingIndex = saved.findIndex(item => item.symbol.toUpperCase() === normalized);
+    if (existingIndex >= 0) {
+      saved.splice(existingIndex, 1);
+      writeScopedArray('savedWatchlist', saved);
+      return false;
+    }
+
+    saved.push({
+      symbol: normalized,
+      name: stock.name || normalized,
+      marketId: stock.marketId || null,
+    });
+    writeScopedArray('savedWatchlist', saved);
+    return true;
+  },
+};
+
 function fluctuatePrice(symbol) {
   if (!livePrices[symbol]) livePrices[symbol] = 100;
   const change = (Math.random() - 0.5) * 0.4;
   livePrices[symbol] = Math.max(0.01, livePrices[symbol] + change);
   return livePrices[symbol];
+}
+
+// ===== EXCHANGE SESSION HELPERS =====
+// The one-day chart must show a trading session, not the previous 24 hours.
+const MARKET_SESSIONS = {
+  us: { timezone: 'America/New_York', open: [9, 30], close: [16, 0] },
+  in: { timezone: 'Asia/Kolkata',      open: [9, 15], close: [15, 30] },
+  uk: { timezone: 'Europe/London',     open: [8, 0],  close: [16, 30] },
+  de: { timezone: 'Europe/Berlin',     open: [9, 0],  close: [17, 30] },
+  jp: { timezone: 'Asia/Tokyo',        open: [9, 0],  close: [15, 30] },
+  hk: { timezone: 'Asia/Hong_Kong',    open: [9, 30], close: [16, 0] },
+};
+
+function _zonedDateParts(date, timezone) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date);
+  return Object.fromEntries(parts.filter(p => p.type !== 'literal').map(p => [p.type, Number(p.value)]));
+}
+
+function _zonedTimeToUtc(dateParts, hour, minute, timezone) {
+  const target = Date.UTC(dateParts.year, dateParts.month - 1, dateParts.day, hour, minute);
+  const guess = new Date(target);
+  const localAtGuess = _zonedDateParts(guess, timezone);
+  const localAsUtc = Date.UTC(localAtGuess.year, localAtGuess.month - 1, localAtGuess.day, localAtGuess.hour, localAtGuess.minute);
+  return target + (target - localAsUtc);
+}
+
+function _getOneDaySession() {
+  const market = typeof getActiveMarket === 'function' ? getActiveMarket() : { id: 'us' };
+  const session = MARKET_SESSIONS[market.id] || MARKET_SESSIONS.us;
+  const localDate = _zonedDateParts(new Date(), session.timezone);
+  const calendarDate = new Date(Date.UTC(localDate.year, localDate.month - 1, localDate.day));
+
+  // On weekends, show the most recent regular session rather than mixing in
+  // after-hours data or an arbitrary previous 24-hour period.
+  while (calendarDate.getUTCDay() === 0 || calendarDate.getUTCDay() === 6) {
+    calendarDate.setUTCDate(calendarDate.getUTCDate() - 1);
+  }
+  let sessionDate = {
+    year: calendarDate.getUTCFullYear(),
+    month: calendarDate.getUTCMonth() + 1,
+    day: calendarDate.getUTCDate(),
+  };
+  let start = _zonedTimeToUtc(sessionDate, session.open[0], session.open[1], session.timezone);
+  let close = _zonedTimeToUtc(sessionDate, session.close[0], session.close[1], session.timezone);
+
+  // Before today's market opens, the latest complete session is the prior
+  // business day. This avoids an invalid range with no regular-session bars.
+  if (Date.now() < start) {
+    do {
+      calendarDate.setUTCDate(calendarDate.getUTCDate() - 1);
+    } while (calendarDate.getUTCDay() === 0 || calendarDate.getUTCDay() === 6);
+    sessionDate = {
+      year: calendarDate.getUTCFullYear(),
+      month: calendarDate.getUTCMonth() + 1,
+      day: calendarDate.getUTCDate(),
+    };
+    start = _zonedTimeToUtc(sessionDate, session.open[0], session.open[1], session.timezone);
+    close = _zonedTimeToUtc(sessionDate, session.close[0], session.close[1], session.timezone);
+  }
+
+  return { from: Math.floor(start / 1000), to: Math.floor(Math.min(Date.now(), close) / 1000) };
 }
 
 // ===== HTTP HELPER =====
@@ -240,16 +338,27 @@ const MarketAPI = {
   async getHistory(symbol, interval = '1M') {
     try {
       const intervalMap = {
-        '1D': { resolution: '5',  days: 1   },
+        '1D': { resolution: '1',  days: 1   },
         '1W': { resolution: '30', days: 7   },
-        '1M': { resolution: 'D',  days: 30  },
+        // Keep one-month view intraday for time-of-day movement.
+        '1M': { resolution: '60', days: 30  },
+        // Hourly provider data is limited to roughly one month. Use daily
+        // bars for longer ranges so the full requested period is available.
         '3M': { resolution: 'D',  days: 90  },
-        '1Y': { resolution: 'W',  days: 365 },
+        '1Y': { resolution: 'D',  days: 365 },
       };
       const { resolution = 'D', days = 30 } = intervalMap[interval] || {};
-      const to   = Math.floor(Date.now() / 1000);
-      const from = to - days * 86400;
-      return await apiRequest('GET', `/market/history/${symbol}?resolution=${resolution}&from=${from}&to=${to}`);
+      const range = interval === '1D'
+        ? _getOneDaySession()
+        : (() => {
+          const to = Math.floor(Date.now() / 1000);
+          return { from: to - days * 86400, to };
+        })();
+      const data = await apiRequest('GET', `/market/history/${symbol}?resolution=${resolution}&from=${range.from}&to=${range.to}`);
+      // Retain only regular-session bars even if the provider includes pre/post market data.
+      return interval === '1D' && Array.isArray(data)
+        ? data.filter(bar => Number(bar.time) >= range.from && Number(bar.time) <= range.to)
+        : data;
     } catch (_) {}
     return MarketAPI._generateHistory(symbol, interval);
   },
@@ -358,7 +467,7 @@ const RealtimeMarketAPI = {
       }
     }
 
-    // 2) Reliable fallback: poll quotes endpoint every 2s.
+    // 2) Reliable fallback: poll quotes endpoint every second.
     this.startPollingUpdates();
   },
 
@@ -449,7 +558,7 @@ const RealtimeMarketAPI = {
       } catch (_) {
         // If polling fails transiently, keep last price and try again on next tick.
       }
-    }, 2000);
+    }, 1000);
   },
 
   // Fallback update mechanism for demo mode.
@@ -472,7 +581,7 @@ const RealtimeMarketAPI = {
           });
         });
       });
-    }, 2000);
+    }, 1000);
   },
 
   // Attempt reconnection with exponential backoff

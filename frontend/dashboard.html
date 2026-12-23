@@ -143,11 +143,19 @@
 
     .chart-symbol-info {
       display: flex;
-      align-items: baseline;
-      gap: 10px;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
       flex: 1;
       flex-wrap: wrap;
       min-width: 0;
+    }
+
+    .chart-price-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
     }
 
     /* Row 2: controls */
@@ -167,6 +175,25 @@
       border-radius: var(--radius-sm);
       padding: 4px 8px;
       white-space: nowrap;
+    }
+
+    .save-watchlist-btn {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 5px 9px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all var(--transition-fast);
+    }
+
+    .save-watchlist-btn:hover,
+    .save-watchlist-btn.saved {
+      color: #fbbf24;
+      border-color: rgba(251,191,36,0.45);
+      background: rgba(251,191,36,0.10);
     }
 
     .chart-symbol {
@@ -429,6 +456,110 @@
       flex: 1;
     }
 
+    .trade-launcher {
+      align-items: center;
+      justify-content: center;
+      padding: 28px;
+      text-align: center;
+      gap: 12px;
+    }
+
+    .trade-launcher-icon {
+      width: 44px;
+      height: 44px;
+      display: grid;
+      place-items: center;
+      border-radius: 14px;
+      color: var(--accent);
+      background: var(--accent-glow);
+      border: 1px solid var(--border-accent);
+      font-size: 1.4rem;
+      font-weight: 800;
+    }
+
+    .trade-launcher h3 { font-size: 1rem; margin: 0; }
+
+    .trade-launcher-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      width: 100%;
+      gap: 10px;
+      margin-top: 8px;
+    }
+
+    .trade-launcher-actions .btn { min-height: 46px; }
+
+    .trade-launcher-hint {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 0.75rem;
+      line-height: 1.5;
+    }
+
+    .trade-modal {
+      width: min(680px, 94vw);
+      max-width: 680px;
+      padding: 0;
+      overflow: hidden;
+      background: var(--bg-secondary);
+    }
+
+    .trade-modal .modal-header {
+      margin: 0;
+      padding: 22px 26px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .trade-modal-eyebrow {
+      color: var(--accent);
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .trade-modal h3 { margin: 4px 0 2px; font-size: 1.35rem; }
+    .trade-modal-symbol { margin: 0; color: var(--text-muted); font-family: var(--font-mono); font-size: 0.78rem; }
+
+    .trade-side-tabs { margin: 18px 26px 0; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; }
+    .trade-side-tabs .order-tab { border: 0; background: transparent; }
+
+    .trade-modal-body { padding: 18px 26px 26px; gap: 16px; }
+
+    .trade-form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+
+    .quantity-stepper {
+      display: grid;
+      grid-template-columns: 48px 1fr 48px;
+      border: 1px solid var(--border-light);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+      background: var(--bg-card);
+    }
+
+    .quantity-stepper button {
+      border: 0;
+      border-right: 1px solid var(--border);
+      background: transparent;
+      color: var(--accent);
+      font-size: 1.25rem;
+      cursor: pointer;
+    }
+
+    .quantity-stepper button:last-child { border-left: 1px solid var(--border); border-right: 0; }
+    .quantity-stepper button:hover { background: var(--accent-glow); }
+    .quantity-stepper .form-input { border: 0; border-radius: 0; text-align: center; font-family: var(--font-mono); font-weight: 700; }
+
+    @media (max-width: 640px) {
+      .trade-form-grid { grid-template-columns: 1fr; }
+      .trade-modal .modal-header, .trade-modal-body { padding-left: 18px; padding-right: 18px; }
+      .trade-side-tabs { margin-left: 18px; margin-right: 18px; }
+    }
+
     .order-type-row {
       display: flex;
       gap: 6px;
@@ -566,6 +697,17 @@
       border-radius: var(--radius-full);
       font-size: 0.7rem;
       font-weight: 700;
+    }
+
+    .watchlist-remove {
+      margin-left: 8px;
+      border: 0;
+      background: transparent;
+      color: #fbbf24;
+      cursor: pointer;
+      font-size: 1rem;
+      line-height: 1;
+      padding: 4px;
     }
 
     .order-badge.buy {
@@ -1334,21 +1476,23 @@
             <div class="chart-header-row1">
               <div class="chart-symbol-info">
                 <span class="chart-symbol" id="chartSymbol">AAPL</span>
-                <span class="chart-price price-up" id="chartPrice">—</span>
-                <span class="change-pill up" id="chartChange">▲ +1.23%</span>
+                <div class="chart-price-row">
+                  <span class="chart-price price-up" id="chartPrice">—</span>
+                  <span class="change-pill up" id="chartChange">▲ +1.23%</span>
+                </div>
               </div>
+              <button class="save-watchlist-btn" id="saveWatchlistBtn" onclick="toggleCurrentWatchlist()">☆ Save</button>
               <span class="last-fill-label" id="lastFillPrice">Last Fill: —</span>
             </div>
             <!-- Row 2: Chart controls -->
             <div class="chart-header-row2">
               <div class="chart-type-btns">
-                <button class="chart-type-btn active" onclick="setChartType('candlestick', this)">Candle</button>
-                <button class="chart-type-btn" onclick="setChartType('line', this)">Line</button>
+                <span class="chart-type-btn active" aria-label="Line chart">Line</span>
               </div>
               <div class="chart-intervals">
-                <button class="interval-btn" onclick="setChartInterval('1D', this)">1D</button>
+                <button class="interval-btn active" onclick="setChartInterval('1D', this)">1D</button>
                 <button class="interval-btn" onclick="setChartInterval('1W', this)">1W</button>
-                <button class="interval-btn active" onclick="setChartInterval('1M', this)">1M</button>
+                <button class="interval-btn" onclick="setChartInterval('1M', this)">1M</button>
                 <button class="interval-btn" onclick="setChartInterval('3M', this)">3M</button>
                 <button class="interval-btn" onclick="setChartInterval('1Y', this)">1Y</button>
               </div>
@@ -1387,68 +1531,16 @@
         </div>
 
         <!-- Order Panel -->
-        <div class="order-panel">
-          <div class="order-tabs">
-            <div class="order-tab buy active" id="buyTab" onclick="switchOrderTab('buy')">BUY</div>
-            <div class="order-tab sell" id="sellTab" onclick="switchOrderTab('sell')">SELL</div>
+        <aside class="order-panel trade-launcher">
+          <div class="trade-launcher-icon">↕</div>
+          <p class="text-muted text-sm">Trade the selected stock</p>
+          <h3 id="tradeSelectedStock">Selected stock</h3>
+          <div class="trade-launcher-actions">
+            <button class="btn btn-buy" onclick="openTradeModal('buy')">Buy</button>
+            <button class="btn btn-sell" onclick="openTradeModal('sell')">Sell</button>
           </div>
-          <div class="order-body">
-
-            <div class="balance-display">
-              <span class="balance-label">💰 Available</span>
-              <span class="balance-amount" id="orderBalance">—</span>
-            </div>
-
-            <div class="form-group">
-              <label class="form-label">Symbol</label>
-              <input type="text" class="form-input" id="orderSymbol" value=""
-                style="font-family:var(--font-mono); font-weight:700; text-transform:uppercase;"
-                oninput="this.value=this.value.toUpperCase(); updateOrderSummary()" />
-            </div>
-
-            <div class="order-type-row">
-              <button class="order-type-btn active" id="otMarket" onclick="setOrderType('market')">Market</button>
-              <button class="order-type-btn" id="otLimit" onclick="setOrderType('limit')">Limit</button>
-              <button class="order-type-btn" id="otStop" onclick="setOrderType('stop')">Stop</button>
-            </div>
-
-            <div class="form-group">
-              <label class="form-label">Quantity (Shares)</label>
-              <input type="number" class="form-input" id="orderQty" value="1" min="1" max="10000"
-                style="font-family:var(--font-mono);" oninput="updateOrderSummary()" />
-            </div>
-
-            <div class="form-group" id="limitPriceGroup" style="display:none;">
-              <label class="form-label" id="limitPriceLabel">Limit Price</label>
-              <input type="number" class="form-input" id="limitPrice" step="0.01" style="font-family:var(--font-mono);"
-                oninput="updateOrderSummary()" />
-            </div>
-
-            <div class="order-summary">
-              <div class="summary-row">
-                <span class="label">Market Price</span>
-                <span class="font-mono" id="summary-price">—</span>
-              </div>
-              <div class="summary-row">
-                <span class="label">Shares</span>
-                <span class="font-mono" id="summary-shares">1</span>
-              </div>
-              <div class="summary-row">
-                <span class="label">Est. Fee</span>
-                <span class="font-mono text-muted" id="summary-fee">0.00</span>
-              </div>
-              <div class="summary-row summary-total">
-                <span>Total</span>
-                <span class="font-mono" id="summary-total">—</span>
-              </div>
-            </div>
-
-            <button class="btn btn-buy btn-full btn-lg" id="executeBtn" onclick="executeOrder()">
-              BUY
-            </button>
-            <div id="order-error" class="form-error" style="text-align:center;display:none;"></div>
-          </div>
-        </div>
+          <p class="trade-launcher-hint">Choose an action to set quantity, order type, and price.</p>
+        </aside>
       </div>
 
       <!-- Bottom Row -->
@@ -1481,6 +1573,67 @@
 
     </div><!-- end dashboard-body -->
   </div><!-- end content-area -->
+
+  <!-- ===== TRADE MODAL ===== -->
+  <div class="modal-overlay" id="tradeModal">
+    <section class="modal trade-modal" role="dialog" aria-modal="true" aria-labelledby="tradeModalTitle">
+      <div class="modal-header">
+        <div>
+          <span class="trade-modal-eyebrow">Place order</span>
+          <h3 id="tradeModalTitle">Buy selected stock</h3>
+          <p class="trade-modal-symbol" id="tradeModalStock">—</p>
+        </div>
+        <button class="modal-close" aria-label="Close trade window" onclick="closeTradeModal()">✕</button>
+      </div>
+
+      <div class="order-tabs trade-side-tabs">
+        <button class="order-tab buy active" id="buyTab" onclick="switchOrderTab('buy')">Buy</button>
+        <button class="order-tab sell" id="sellTab" onclick="switchOrderTab('sell')">Sell</button>
+      </div>
+
+      <div class="order-body trade-modal-body">
+        <div class="balance-display">
+          <span class="balance-label">💰 Available cash</span>
+          <span class="balance-amount" id="orderBalance">—</span>
+        </div>
+
+        <!-- The active chart stock is kept in this hidden field for order submission. -->
+        <input type="hidden" id="orderSymbol" value="" />
+
+        <div class="order-type-row">
+          <button class="order-type-btn active" id="otMarket" onclick="setOrderType('market')">Market</button>
+          <button class="order-type-btn" id="otLimit" onclick="setOrderType('limit')">Limit</button>
+          <button class="order-type-btn" id="otStop" onclick="setOrderType('stop')">Stop</button>
+        </div>
+
+        <div class="trade-form-grid">
+          <div class="form-group">
+            <label class="form-label">Quantity (Shares)</label>
+            <div class="quantity-stepper">
+              <button type="button" aria-label="Decrease quantity" onclick="adjustOrderQuantity(-1)">−</button>
+              <input type="number" class="form-input" id="orderQty" value="1" min="1" max="10000" oninput="updateOrderSummary()" />
+              <button type="button" aria-label="Increase quantity" onclick="adjustOrderQuantity(1)">+</button>
+            </div>
+          </div>
+
+          <div class="form-group" id="limitPriceGroup" style="display:none;">
+            <label class="form-label" id="limitPriceLabel">Limit Price</label>
+            <input type="number" class="form-input" id="limitPrice" step="0.01" oninput="updateOrderSummary()" />
+          </div>
+        </div>
+
+        <div class="order-summary">
+          <div class="summary-row"><span class="label">Market Price</span><span class="font-mono" id="summary-price">—</span></div>
+          <div class="summary-row"><span class="label">Shares</span><span class="font-mono" id="summary-shares">1</span></div>
+          <div class="summary-row"><span class="label">Est. Fee</span><span class="font-mono text-muted" id="summary-fee">0.00</span></div>
+          <div class="summary-row summary-total"><span>Total</span><span class="font-mono" id="summary-total">—</span></div>
+        </div>
+
+        <button class="btn btn-buy btn-full btn-lg" id="executeBtn" onclick="executeOrder()">Buy</button>
+        <div id="order-error" class="form-error" style="text-align:center;display:none;"></div>
+      </div>
+    </section>
+  </div>
 
   <!-- ===== ORDER CONFIRMATION MODAL ===== -->
   <div class="modal-overlay" id="orderConfirmModal">

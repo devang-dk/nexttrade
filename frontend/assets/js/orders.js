@@ -55,6 +55,17 @@ function setOrderFilter(filter) {
   renderOrders();
 }
 
+function getOrderCompanyName(symbol) {
+  const normalized = String(symbol || '').toUpperCase();
+  const markets = typeof MARKET_DEFINITIONS !== 'undefined'
+    ? Object.values(MARKET_DEFINITIONS)
+    : [];
+  const stock = markets
+    .flatMap(market => market.watchlist || [])
+    .find(item => item.symbol.toUpperCase() === normalized);
+  return stock?.name || normalized || '—';
+}
+
 function renderOrders() {
   const body = document.getElementById('ordersBody');
   if (!body) return;
@@ -73,12 +84,16 @@ function renderOrders() {
     const statusClass = o.status === 'PENDING' ? 'pill-pending' : (o.status === 'CANCELLED' ? 'pill-cancelled' : 'pill-filled');
     const total = (o.total ?? (o.price * o.shares)).toFixed(2);
     const canCancel = !DEMO_MODE && o.status === 'PENDING' && o._id;
+    const companyName = getOrderCompanyName(o.symbol);
 
     return `
       <tr>
         <td><span class="pill ${statusClass}">${o.status}</span></td>
         <td><span class="order-badge ${(o.type || '').toLowerCase()}">${o.type || '-'}</span></td>
-        <td class="font-mono font-bold">${o.symbol || '-'}</td>
+        <td>
+          <div class="font-bold">${companyName}</div>
+          <div class="font-mono text-muted text-xs">${o.symbol || '-'}</div>
+        </td>
         <td class="text-muted">${(o.orderType || 'market').toUpperCase()}</td>
         <td class="font-mono">${o.shares ?? '-'}</td>
         <td class="font-mono">$${Number(o.price || 0).toFixed(2)}</td>

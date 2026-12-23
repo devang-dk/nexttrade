@@ -12,9 +12,9 @@ let emaSeries    = null;   // EMA 9
 let ma20Series   = null;   // MA 20
 let ma50Series   = null;   // MA 50
 
-let activeChartType  = 'candlestick';
+let activeChartType  = 'line';
 let currentSymbol    = 'AAPL';
-let currentInterval  = '1M';
+let currentInterval  = '1D';
 let priceUpdateInterval = null;
 
 // Indicator toggle states
@@ -46,6 +46,47 @@ function calcSMA(data, period) {
   return result;
 }
 
+// Chart data is stored as UTC timestamps.  Format those timestamps in the
+// selected exchange's timezone instead of using the viewer's browser timezone.
+function _getChartTimeZone() {
+  return (typeof getActiveMarket === 'function' && getActiveMarket().timezone) || 'UTC';
+}
+
+function _timeToDate(time) {
+  if (typeof time === 'number') return new Date(time * 1000);
+  // Lightweight Charts can also pass a BusinessDay object for daily bars.
+  return new Date(Date.UTC(time.year, time.month - 1, time.day));
+}
+
+function _formatChartTick(time) {
+  const isIntraday = currentInterval === '1D' || currentInterval === '1W';
+  const options = isIntraday
+    ? { hour: '2-digit', minute: '2-digit', hour12: false }
+    : { month: 'short', day: 'numeric' };
+
+  return new Intl.DateTimeFormat('en-US', {
+    ...options,
+    // A BusinessDay already represents an exchange calendar date, so keep it
+    // on that date instead of shifting it across a timezone boundary.
+    timeZone: typeof time === 'number' ? _getChartTimeZone() : 'UTC',
+  }).format(_timeToDate(time));
+}
+
+function _formatChartCrosshairTime(time) {
+  const isTimestamp = typeof time === 'number';
+  const showTime = isTimestamp && ['1D', '1W', '1M'].includes(currentInterval);
+  return new Intl.DateTimeFormat('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: '2-digit',
+    hour: showTime ? '2-digit' : undefined,
+    minute: showTime ? '2-digit' : undefined,
+    hour12: false,
+    // Keep calendar-only BusinessDay values on their stated exchange date.
+    timeZone: isTimestamp ? _getChartTimeZone() : 'UTC',
+  }).format(_timeToDate(time));
+}
+
 // ===== INITIALIZE CHART =====
 function initChart() {
   const container = document.getElementById('mainChart');
@@ -59,6 +100,10 @@ function initChart() {
       textColor:  '#6b7280',
       fontSize:   11,
       fontFamily: "'Inter', 'JetBrains Mono', sans-serif",
+    },
+    localization: {
+      // This controls the crosshair's bottom hover label.
+      timeFormatter: (time) => _formatChartCrosshairTime(time),
     },
     grid: {
       vertLines: { color: 'rgba(255,255,255,0.03)', style: 1 },
@@ -92,9 +137,14 @@ function initChart() {
       rightOffset:      5,
       barSpacing:       8,
       minBarSpacing:    3,
+      // Keep the time scale clean; the exchange-local timestamp is shown
+      // only in the crosshair label while the user hovers the chart.
+      tickMarkFormatter: () => '',
     },
-    handleScroll:  { mouseWheel: true, pressedMouseMove: true },
-    handleScale:   { mouseWheel: true, pinch: true },
+    // Keep the view fixed to the selected period; users cannot pan or zoom
+    // away from the regular-session data.
+    handleScroll: false,
+    handleScale:  false,
   });
 
   // Responsive resize
@@ -122,7 +172,7 @@ function initChart() {
     if (ma50Series) _setLegendVal('legendMA50', param.seriesData?.get(ma50Series)?.value);
   });
 
-  createCandleSeries();
+  createLineSeries();
   loadChartData(currentSymbol, currentInterval);
 }
 
@@ -202,9 +252,9 @@ function createLineSeries() {
   if (volumeSeries) { try { chart.removeSeries(volumeSeries); } catch(_){} }
   _clearIndicators();
 
-  lineSeries = chart.addAreaSeries({
-    topColor:         'rgba(0,208,156,0.20)',
-    bottomColor:      'rgba(0,208,156,0.00)',
+  // Keep this as a genuine line chart (rather than an area chart) so the
+  // chart-type control accurately reflects the selected mode.
+  lineSeries = chart.addLineSeries({
     lineColor:        '#00d09c',
     lineWidth:        2,
     crosshairMarkerVisible: true,
@@ -293,6 +343,32 @@ function toggleIndicator(name) {
 // ===== LOAD DATA =====
 let _lastChartBar  = null;
 let _lastChartData = null;
+let _chartRangeStart = null;
+
+function _applyLiveQuote(quote) {
+  const price = Number(quote?.price);
+  if (!Number.isFinite(price) || !_lastChartBar) return;
+
+  if (activeChartType === 'candlestick' && candleSeries) {
+    _lastChartBar = {
+      ..._lastChartBar,
+      high:  Math.max(_lastChartBar.high, price),
+      low:   Math.min(_lastChartBar.low, price),
+      close: price,
+    };
+    candleSeries.update(_lastChartBar);
+  } else if (lineSeries) {
+    _lastChartBar = { ..._lastChartBar, close: price };
+    lineSeries.update({ time: _lastChartBar.time, value: price });
+  }
+
+  // The chart headline represents the currently selected period, not always
+  // the quote provider's one-day percentage.
+  const rangeChange = _chartRangeStart > 0
+    ? ((price - _chartRangeStart) / _chartRangeStart) * 100
+    : (quote.changePercent ?? quote.change ?? 0);
+  updateChartHeader(currentSymbol, price, rangeChange);
+}
 
 async function loadChartData(symbol, interval) {
   // Show skeleton loading state
@@ -305,6 +381,7 @@ async function loadChartData(symbol, interval) {
 
     _lastChartData = data;
     _lastChartBar  = data[data.length - 1] || null;
+    _chartRangeStart = Number(data[0]?.close) || null;
 
     if (activeChartType === 'candlestick') {
       candleSeries.setData(data);
@@ -329,8 +406,12 @@ async function loadChartData(symbol, interval) {
 
     // Live price for header
     MarketAPI.getQuote(symbol).then(quote => {
-      if (quote?.price) {
-        updateChartHeader(symbol, quote.price, quote.changePercent ?? quote.change ?? 0);
+      // A symbol may have changed while this async history request was pending.
+      if (symbol !== currentSymbol) return;
+
+      if (Number.isFinite(Number(quote?.price))) {
+        // Use the live quote for both the headline and the final plotted value.
+        _applyLiveQuote(quote);
       } else {
         const last  = data[data.length - 1];
         const first = data[0];
@@ -363,24 +444,10 @@ function startPriceUpdates(symbol) {
   priceUpdateInterval = setInterval(async () => {
     try {
       const quote = await MarketAPI.getQuote(symbol);
-      if (!_lastChartBar) return;
-
-      if (activeChartType === 'candlestick' && candleSeries) {
-        // Update the last historical bar in-place — no new bar, no time-axis stretch
-        candleSeries.update({
-          time:  _lastChartBar.time,
-          open:  _lastChartBar.open,
-          high:  Math.max(_lastChartBar.high, quote.price),
-          low:   Math.min(_lastChartBar.low,  quote.price),
-          close: quote.price,
-        });
-      } else if (lineSeries) {
-        lineSeries.update({ time: _lastChartBar.time, value: quote.price });
-      }
-
-      updateChartHeader(symbol, quote.price, quote.change);
+      if (symbol !== currentSymbol) return;
+      _applyLiveQuote(quote);
     } catch (_) {}
-  }, 3000);
+  }, 1000);
 }
 
 // ===== HEADER UPDATE =====
@@ -406,7 +473,15 @@ async function updateChartHeader(symbol, price, changePct) {
 
   priceEl.innerHTML = `<span>${usdStr}</span>${localStr}`;
   priceEl.className = `chart-price ${up ? 'price-up' : 'price-down'}`;
-  if (symEl)    symEl.textContent    = symbol;
+  if (symEl) {
+    const stock = typeof getActiveMarketStocks === 'function'
+      ? getActiveMarketStocks().find(item => item.symbol.toUpperCase() === String(symbol).toUpperCase())
+      : null;
+    // Numeric exchange tickers (such as 0700.HK) are not meaningful as a
+    // heading; show the same company name used by the active-market sidebar.
+    symEl.textContent = stock?.name || symbol;
+    symEl.title = symbol;
+  }
   if (changeEl) {
     changeEl.textContent = (up ? '\u25b2 +' : '\u25bc ') + Math.abs(changePct).toFixed(2) + '%';
     changeEl.className   = 'change-pill ' + (up ? 'up' : 'down');
@@ -438,5 +513,6 @@ function loadSymbol(symbol) {
   document.getElementById('orderSymbol').value = currentSymbol;
   loadChartData(currentSymbol, currentInterval);
   updateOrderSummary();
+  if (typeof refreshSaveWatchlistButton === 'function') refreshSaveWatchlistButton();
   RealtimeMarketAPI.subscribe(currentSymbol, () => updateOrderSummary());
 }

@@ -11,7 +11,7 @@ const yf = new YahooFinance({ suppressNotices: ['yahooSurvey', 'ripHistorical'] 
 class MarketDataService {
   constructor() {
     this.priceCache    = new Map();
-    this.cacheTTL      = 30_000; // 30-second quote cache
+    this.cacheTTL      = 1_000;  // align server quotes with the one-second live-update cadence
     this.subscriptions = new Set();
     this.ws            = null;   // kept for interface compat with server.js
     this._warnedSymbols = new Set();

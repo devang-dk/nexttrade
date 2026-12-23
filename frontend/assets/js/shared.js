@@ -636,7 +636,7 @@ function initSharedUI() {
   updateMarketStatus();
 
   if (_sharedPriceInterval) clearInterval(_sharedPriceInterval);
-  _sharedPriceInterval = setInterval(refreshSharedPrices, 10_000);
+  _sharedPriceInterval = setInterval(refreshSharedPrices, 1_000);
 
   window.addEventListener('beforeunload', () => {
     if (_sharedPriceInterval) clearInterval(_sharedPriceInterval);

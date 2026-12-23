@@ -18,6 +18,17 @@ const newsRoutes    = require('./routes/news');
 const marketDataService = require('./services/marketDataService');
 const { metricsMiddleware, metricsEndpoint } = require('./middleware/metrics');
 
+// Cancel unfilled orders shortly after the exchange that owns them closes.
+async function expireClosedMarketOrders() {
+  if (mongoose.connection.readyState !== 1) return;
+  try {
+    const cancelled = await orderRoutes.cancelClosedMarketPendingOrders?.();
+    if (cancelled > 0) console.log(`[Orders] Auto-cancelled ${cancelled} order(s) after market close`);
+  } catch (error) {
+    console.error('[Orders] Pending-order expiry failed:', error.message);
+  }
+}
+
 const app = express();
 const server = http.createServer(app);
 const io = socketIO(server, {
@@ -164,5 +175,8 @@ server.listen(PORT, () => {
     console.log('    Get free key at: https://finnhub.io/register');
   }
 });
+
+expireClosedMarketOrders();
+setInterval(expireClosedMarketOrders, 60_000);
 
 module.exports = { app, io };
